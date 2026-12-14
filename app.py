@@ -177,14 +177,17 @@ def save_approval(
 
 # --- Data Preprocessing, Segmentation & Alignment Engine ---
 @st.cache_data
-def load_and_prepare_data(csv_path: str) -> pd.DataFrame:
-    df = pd.read_csv(csv_path)
+def load_and_prepare_data(csv_source) -> pd.DataFrame:
+    df = pd.read_csv(csv_source)
 
-    df["customer_anon_id"] = (
-        df["CustomerID"]
-        .astype(str)
-        .apply(lambda x: "CUST_" + str(abs(hash(x)) % 100000).zfill(5))
-    )
+    if "CustomerID" in df.columns:
+        df["customer_anon_id"] = (
+            df["CustomerID"]
+            .astype(str)
+            .apply(lambda x: "CUST_" + str(abs(hash(x)) % 100000).zfill(5))
+        )
+    else:
+        df["customer_anon_id"] = [f"CUST_{str(i).zfill(5)}" for i in range(len(df))]
 
     for col in [
         "AnnualIncome",
@@ -201,17 +204,56 @@ def load_and_prepare_data(csv_path: str) -> pd.DataFrame:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    df["AnnualIncome"] = df["AnnualIncome"].fillna(df["AnnualIncome"].median()).clip(lower=1000)
-    df["SpendingScore"] = df["SpendingScore"].fillna(50).clip(0, 100)
-    df["ProductPrice"] = df["ProductPrice"].fillna(df["ProductPrice"].median()).clip(lower=1.0)
-    df["ProductCost"] = df["ProductCost"].fillna(df["ProductPrice"] * 0.65).clip(lower=0.5)
-    df["InventoryLevel"] = df["InventoryLevel"].fillna(50).clip(lower=0)
-    df["FootTraffic"] = df["FootTraffic"].fillna(250).clip(lower=1)
-    df["DiscountPercent"] = df["DiscountPercent"].fillna(0).clip(0, 80)
-    df["CompetitorPrice"] = df["CompetitorPrice"].fillna(df["ProductPrice"]).clip(lower=1.0)
+    df["AnnualIncome"] = (
+        df["AnnualIncome"].fillna(df["AnnualIncome"].median() if "AnnualIncome" in df.columns else 55000)
+        if "AnnualIncome" in df.columns
+        else pd.Series(55000, index=df.index)
+    ).clip(lower=1000)
 
-    df["StoreLocation"] = df["StoreLocation"].fillna("Unknown Location").astype(str).str.strip()
-    df["ProductCategory"] = df["ProductCategory"].fillna("General").astype(str).str.strip()
+    df["SpendingScore"] = (
+        df["SpendingScore"].fillna(50) if "SpendingScore" in df.columns else pd.Series(50, index=df.index)
+    ).clip(0, 100)
+
+    df["ProductPrice"] = (
+        df["ProductPrice"].fillna(df["ProductPrice"].median() if "ProductPrice" in df.columns else 120.0)
+        if "ProductPrice" in df.columns
+        else pd.Series(120.0, index=df.index)
+    ).clip(lower=1.0)
+
+    df["ProductCost"] = (
+        df["ProductCost"].fillna(df["ProductPrice"] * 0.65)
+        if "ProductCost" in df.columns
+        else df["ProductPrice"] * 0.65
+    ).clip(lower=0.5)
+
+    df["InventoryLevel"] = (
+        df["InventoryLevel"].fillna(50) if "InventoryLevel" in df.columns else pd.Series(50, index=df.index)
+    ).clip(lower=0)
+
+    df["FootTraffic"] = (
+        df["FootTraffic"].fillna(250) if "FootTraffic" in df.columns else pd.Series(250, index=df.index)
+    ).clip(lower=1)
+
+    df["DiscountPercent"] = (
+        df["DiscountPercent"].fillna(0) if "DiscountPercent" in df.columns else pd.Series(0, index=df.index)
+    ).clip(0, 80)
+
+    df["CompetitorPrice"] = (
+        df["CompetitorPrice"].fillna(df["ProductPrice"])
+        if "CompetitorPrice" in df.columns
+        else df["ProductPrice"]
+    ).clip(lower=1.0)
+
+    df["StoreLocation"] = (
+        df["StoreLocation"].fillna("Unknown Location").astype(str).str.strip()
+        if "StoreLocation" in df.columns
+        else pd.Series("Main Store", index=df.index)
+    )
+    df["ProductCategory"] = (
+        df["ProductCategory"].fillna("General").astype(str).str.strip()
+        if "ProductCategory" in df.columns
+        else pd.Series("General", index=df.index)
+    )
 
     scaler = StandardScaler()
     scaled_seg = scaler.fit_transform(df[["AnnualIncome", "SpendingScore"]])
@@ -400,12 +442,16 @@ with st.sidebar:
     )
 
     st.divider()
-    st.markdown("**Business Constraints & Simulation**")
-    csv_path = st.text_input("Dataset CSV Path", value=os.path.join("Data", "retail_data.csv"))
-    if not os.path.exists(csv_path):
-        st.error(f"Could not find `{csv_path}`.")
-        st.stop()
+    st.markdown("**Data Source**")
+    uploaded_csv = st.file_uploader("Upload Retail CSV", type=["csv"])
+    default_csv = "Data/retail_data.csv"
+    if uploaded_csv is not None:
+        st.caption(f"Using uploaded file: `{uploaded_csv.name}`")
+    else:
+        st.caption("Using default dataset: `Data/retail_data.csv`")
 
+    st.divider()
+    st.markdown("**Business Constraints & Simulation**")
     min_margin = st.slider("Min Post-Promo Margin (%)", 1.0, 25.0, step=0.5, key="min_margin")
     min_stock = st.slider("Min Safe Inventory (Units)", 10.0, 150.0, step=5.0, key="min_stock")
     demand_boost = st.slider("Demand Spike Simulation (%)", 0, 100, step=10, key="demand_boost")
@@ -416,7 +462,14 @@ with st.sidebar:
         clear_approvals()
         st.rerun()
 
-df = load_and_prepare_data(csv_path)
+if uploaded_csv is not None:
+    df = load_and_prepare_data(uploaded_csv)
+elif os.path.exists(default_csv):
+    df = load_and_prepare_data(default_csv)
+else:
+    st.error("Default dataset `Data/retail_data.csv` not found. Upload a CSV file in the sidebar to begin.")
+    st.stop()
+
 rec_df = build_recommendations(
     df,
     min_margin_pct=min_margin,
